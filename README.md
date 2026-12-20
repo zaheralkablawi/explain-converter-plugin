@@ -2,7 +2,7 @@
 
 Converts Explain Everything projects (`.explain`) to MP4 from a conversation with Claude, using the **Explain Converter app installed on the same computer**. The plugin runs the app's own engine with the app's own command line, so the video, its quality and its speed are the same as in the app. Nothing is sent anywhere: everything runs locally.
 
-Private, for UULA staff only.
+For UULA staff. The repository is public so staff can install it without GitHub access; it holds only this plugin (no engine, fonts or lessons).
 
 ## What it needs
 - Explain Converter installed (Mac: `/Applications/Explain Converter.app`; Windows: the normal installer).
