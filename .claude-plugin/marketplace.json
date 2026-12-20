@@ -1,0 +1,17 @@
+{
+  "name": "uula-tools",
+  "owner": {
+    "name": "Zaher Alkablawi"
+  },
+  "metadata": {
+    "description": "Zaher's UULA tools for Claude (private)."
+  },
+  "plugins": [
+    {
+      "name": "explain-converter",
+      "source": "./plugins/explain-converter",
+      "description": "Convert Explain Everything projects to MP4 videos with the installed Explain Converter app.",
+      "version": "1.0.0"
+    }
+  ]
+}

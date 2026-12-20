@@ -1,0 +1,7 @@
+{
+  "name": "explain-converter",
+  "displayName": "Explain Converter",
+  "version": "1.0.0",
+  "description": "Convert Explain Everything (.explain) projects to MP4 from a conversation, using the Explain Converter app installed on this computer. Same engine, same quality and speed as the app.",
+  "author": { "name": "Zaher Alkablawi" }
+}
