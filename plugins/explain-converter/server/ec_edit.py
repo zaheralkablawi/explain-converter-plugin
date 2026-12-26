@@ -256,6 +256,38 @@ def pauses(pcm, ch, shortest=0.2, lufs=False):
     return [tuple(x) for x in out]
 
 
+def load_clip(path, ch, lufs=None):
+    """A new recording: silence at both ends cut off, and as loud as the slide (lufs) when that is given."""
+    f = os.path.expanduser(path)
+    if not os.path.isfile(f):
+        raise EditError(f"recording not found: {f}")
+    channels_of(f)
+    clip = decode(f, ch)
+    quiet = pauses(clip, ch, 0.1)
+    size, s0, s1 = 2 * ch, 0, len(clip) // (2 * ch)
+    if quiet and quiet[0][0] <= 0.02:
+        s0 = int(max(0, quiet[0][1] - 0.06) * RATE)
+    if quiet and quiet[-1][1] >= s1 / RATE - 0.02:
+        s1 = min(s1, int((quiet[-1][0] + 0.12) * RATE))
+    if s1 - s0 < RATE // 20:
+        raise EditError("the recording has no speech in it")
+    clip = clip[s0 * size:s1 * size]
+    cl, peak = loudness(clip, ch)
+    if cl is not None and lufs is not None:
+        gain = max(-15.0, min(15.0, lufs - cl, -0.5 - peak))
+        clip = ffmpeg(["-v", "error"] + pcm_args(ch) + ["-i", "-", "-af", f"volume={gain:.2f}dB"]
+                      + pcm_args(ch) + ["-"], clip)[0]
+    return clip
+
+
+def in_place(pcm, ch, a, b, clip_path, around=2.0):
+    """How a recording will sound in its place: a little before, the recording, a little after."""
+    lufs, _ = loudness(pcm, ch)
+    size = 2 * ch
+    cut = lambda x, y: pcm[int(max(0, x) * RATE) * size:int(max(0, y) * RATE) * size]
+    return cut(a - around, a) + load_clip(clip_path, ch, lufs) + cut(b, b + around)
+
+
 def fade(buf: bytearray, start: int, n: int, ch: int, rising: bool):
     """Short linear fade on samples [start, start+n) so that a cut does not click."""
     start, n = max(0, start), min(n, len(buf) // (2 * ch) - max(0, start))
@@ -589,25 +621,7 @@ class Lesson:
                 raise EditError("the part is too short")
             clip = b""
             if e.get("clip"):
-                f = os.path.expanduser(e["clip"])
-                if not os.path.isfile(f):
-                    raise EditError(f"recording not found: {f}")
-                channels_of(f)
-                clip = decode(f, ch)
-                quiet = pauses(clip, ch, 0.1)
-                size, s0, s1 = 2 * ch, 0, len(clip) // (2 * ch)
-                if quiet and quiet[0][0] <= 0.02:
-                    s0 = int(max(0, quiet[0][1] - 0.06) * RATE)
-                if quiet and quiet[-1][1] >= s1 / RATE - 0.02:
-                    s1 = min(s1, int((quiet[-1][0] + 0.12) * RATE))
-                if s1 - s0 < RATE // 20:
-                    raise EditError("the recording has no speech in it")
-                clip = clip[s0 * size:s1 * size]
-                cl, peak = loudness(clip, ch)
-                if e.get("match_volume", True) and cl is not None and lufs is not None:
-                    gain = max(-15.0, min(15.0, lufs - cl, -0.5 - peak))
-                    clip = ffmpeg(["-v", "error"] + pcm_args(ch) + ["-i", "-", "-af", f"volume={gain:.2f}dB"]
-                                  + pcm_args(ch) + ["-"], clip)[0]
+                clip = load_clip(e["clip"], ch, lufs if e.get("match_volume", True) else None)
             plan.append((fa, fb, clip))
         plan.sort(key=lambda p: p[0])
         if any(p[1] > q[0] for p, q in zip(plan, plan[1:])):

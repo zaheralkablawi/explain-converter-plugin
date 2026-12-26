@@ -25,11 +25,12 @@ import threading
 import time
 import unicodedata
 import uuid
+import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ec_edit  # noqa: E402
 
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 EVENT_PREFIX = "@@EC "
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -675,20 +676,177 @@ def t_play(a):
         les.close()
     f0, f1 = float(a.get("from") or 0), float(a.get("to") or 0)
     size = 2 * ch
-    part = pcm[int(f0 * ec_edit.RATE) * size:(int(f1 * ec_edit.RATE) * size) if f1 else None][:60 * ec_edit.RATE * size]
-    if not part:
+    part = pcm[int(f0 * ec_edit.RATE) * size:(int(f1 * ec_edit.RATE) * size) if f1 else None]
+    return [text(dict(playing=IS_MAC or IS_WIN, seconds=play(part, ch)))]
+
+
+PLAYER = None
+
+
+def play(pcm, ch) -> float:
+    """Play up to 60 s aloud, in the background. A new sound stops the one before it."""
+    global PLAYER
+    size = 2 * ch
+    pcm = pcm[:60 * ec_edit.RATE * size]
+    if not pcm:
         raise ValueError("there is no sound in this part")
-    import wave
+    hush()
     out = os.path.join(plugin_dir(), "listen.wav")
     with wave.open(out, "wb") as w:
-        w.setnchannels(ch); w.setsampwidth(2); w.setframerate(ec_edit.RATE); w.writeframes(part)
-    if IS_MAC:
-        subprocess.Popen(["/usr/bin/afplay", out], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
-    elif IS_WIN:
+        w.setnchannels(ch); w.setsampwidth(2); w.setframerate(ec_edit.RATE); w.writeframes(pcm)
+    if IS_WIN:
         import winsound
         winsound.PlaySound(out, winsound.SND_FILENAME | winsound.SND_ASYNC)
-    return [text(dict(playing=IS_MAC or IS_WIN, seconds=round(len(part) / size / ec_edit.RATE, 2)))]
+    elif os.path.exists(AFPLAY):
+        PLAYER = subprocess.Popen([AFPLAY, out], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL)
+    return round(len(pcm) / size / ec_edit.RATE, 2)
+
+
+def hush():
+    if PLAYER and PLAYER.poll() is None:
+        PLAYER.terminate()
+        PLAYER.wait()
+
+
+# ---- recording the replacement with the Mac's microphone, in three small windows
+OSASCRIPT = os.environ.get("EC_OSASCRIPT", "/usr/bin/osascript")          # replaced in tests
+AFPLAY = os.environ.get("EC_AFPLAY", "/usr/bin/afplay")
+AUDIO_EXT = (".m4a", ".wav", ".mp3", ".aac", ".aiff", ".aif", ".caf", ".mp4", ".mov", ".ogg", ".opus", ".flac", ".qta")
+B_CANCEL, B_WRONG, B_REC = "إلغاء", "▶ الجزء الخطأ", "● سجّل"
+B_STOP, B_AGAIN, B_HEAR, B_USE = "■ تم", "↻ إعادة", "▶ سماع", "✓ اعتماد"
+DIALOG = """on run argv
+  tell me to activate
+  try
+    set r to display dialog (item 1 of argv) with title "Explain Converter" buttons {item 2 of argv, item 3 of argv, item 4 of argv} default button 3 giving up after 600
+    if gave up of r then return "timeout"
+    return button returned of r
+  on error number -128
+    return "timeout"
+  end try
+end run"""
+RECORDINGS = {}
+
+
+def ask(label, *buttons) -> str:
+    p = subprocess.run([OSASCRIPT, "-e", DIALOG, label, *buttons], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    if p.returncode:
+        raise RuntimeError("the recording window could not open: " + p.stderr.decode("utf-8", "replace").strip()[-300:])
+    return p.stdout.decode("utf-8", "replace").strip()
+
+
+def record_flow(label, pcm, ch, f0, f1):
+    size, folder = 2 * ch, os.path.join(plugin_dir(), "recordings")
+    os.makedirs(folder, exist_ok=True)
+    for f in os.listdir(folder):                              # our own old recordings only
+        p = os.path.join(folder, f)
+        if re.fullmatch(r"voice [0-9-]+\.wav", f) and time.time() - os.path.getmtime(p) > 30 * 86400:
+            os.remove(p)
+    again, quiet = False, 0
+    while True:
+        b = B_REC if again else ask(label, B_CANCEL, B_WRONG, B_REC)
+        again = False
+        hush()
+        if b == B_WRONG:
+            play(pcm[int(f0 * ec_edit.RATE) * size:int(f1 * ec_edit.RATE) * size], ch)
+            continue
+        if b != B_REC:
+            return dict(state="cancelled")
+        clip = os.path.join(folder, time.strftime("voice %Y-%m-%d-%H%M%S") + f"-{uuid.uuid4().int % 1000:03d}.wav")
+        p = subprocess.run([OSASCRIPT, "-l", "JavaScript", os.path.join(os.path.dirname(os.path.abspath(__file__)), "record.js"),
+                            clip, "● " + label, B_STOP, B_CANCEL], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE)
+        r = p.stdout.decode("utf-8", "replace").strip()
+        if r == "cancel":
+            continue
+        if r == "denied":
+            if IS_MAC:
+                subprocess.Popen(["/usr/bin/open",
+                                  "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"])
+            return dict(state="microphone_blocked", help="Claude has no microphone permission. The settings page is open: "
+                        "switch Claude on under Privacy & Security > Microphone, restart Claude, try again. Until then "
+                        "use recent_recordings.")
+        if r != "ok" or not os.path.isfile(clip):
+            return dict(state="failed", error=(r + " " + p.stderr.decode("utf-8", "replace")).strip()[-300:],
+                        help="use recent_recordings instead")
+        try:
+            heard = ec_edit.in_place(pcm, ch, f0, f1, clip)
+        except ec_edit.EditError as e:                          # nothing was said, or the microphone is silent
+            quiet += 1
+            if quiet >= 2:
+                return dict(state="no_sound", error=str(e), help="check the Mac's sound input, or use recent_recordings")
+            continue
+        while True:
+            play(heard, ch)
+            b = ask(label, B_AGAIN, B_HEAR, B_USE)
+            hush()
+            if b != B_HEAR:
+                break
+        if b == B_USE:
+            return dict(state="accepted", clip=clip, **{"from": f0, "to": f1},
+                        next="call edit_lesson with this clip, from and to, and snap false")
+        if b != B_AGAIN:
+            return dict(state="cancelled")
+        again = True
+
+
+def t_record(a):
+    if a.get("id"):
+        job = RECORDINGS.get(a["id"])
+        if not job:
+            raise ValueError("no such recording")
+    else:
+        if not IS_MAC and not os.environ.get("EC_OSASCRIPT"):
+            raise ValueError("recording works on the Mac only; use recent_recordings")
+        if any(not j["done"].is_set() for j in RECORDINGS.values()):
+            raise ValueError("a recording window is already open")
+        path = open_lesson(a)
+        n = int(a["slide"])
+        les = ec_edit.Lesson(path)
+        try:
+            pcm, ch = les.voice_pcm(n)
+            total = les.frames(n) / les.fps
+        finally:
+            les.close()
+        f0, f1 = float(a["from"]), float(a["to"])
+        if not 0 <= f0 < f1 or f0 >= total:
+            raise ValueError(f"slide {n} lasts {total:.1f} s; {f0}-{f1} is not a part of it")
+        if a.get("snap", True):
+            gaps = ec_edit.pauses(pcm, ch)
+            f0, f1 = ec_edit.snap(f0, gaps, True), ec_edit.snap(f1, gaps, False)
+        f0, f1 = round(f0, 3), round(min(f1, total), 3)
+        clock = lambda s: f"{int(s) // 60}:{int(s) % 60:02d}"
+        label = f"الشريحة {n}   \u2066{clock(f0)} – {clock(f1)}\u2069"
+        job = dict(id=uuid.uuid4().hex[:8], done=threading.Event(), result=None)
+        RECORDINGS[job["id"]] = job
+
+        def work():
+            try:
+                job["result"] = record_flow(label, pcm, ch, f0, f1)
+            except Exception as e:
+                job["result"] = dict(state="failed", error=f"{type(e).__name__}: {e}", help="use recent_recordings instead")
+            finally:
+                job["done"].set()
+        threading.Thread(target=work, daemon=True).start()
+    if not job["done"].wait(40):                                # short answers: a call must not wait for minutes
+        return [text(dict(state="open", id=job["id"], next="the window is open; call record_voice again with this id"))]
+    return [text(dict(id=job["id"], **job["result"]))]
+
+
+def t_recent(a):
+    folders = [a["folder"]] if a.get("folder") else ["~/Downloads", "~/Desktop"]
+    hits, closed = [], []
+    for d in map(os.path.expanduser, folders):
+        try:
+            hits += [os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(AUDIO_EXT) and not f.startswith(".")]
+        except OSError as e:
+            closed.append(f"{d}: {e.strerror}")
+    hits = sorted((h for h in hits if os.path.isfile(h)), key=os.path.getmtime, reverse=True)[:8]
+    out = dict(newest_first=[dict(path=h, minutes_ago=round((time.time() - os.path.getmtime(h)) / 60)) for h in hits])
+    if closed:
+        out["could_not_look_in"] = closed
+    return [text(out)]
 
 
 def t_edit(a):
@@ -776,6 +934,20 @@ TOOLS = [
          inputSchema=dict(type="object", required=["project", "slide"], properties=dict(
              project=dict(type="string"), slide=dict(type="integer"),
              **{"from": dict(type="number", description="Seconds from the start of the slide"), "to": dict(type="number")}))),
+    dict(name="record_voice", fn=t_record,
+         description="Record the replacement for a wrong part of the voice with this Mac's microphone. A small window "
+                     "opens on the Mac: the person can hear the wrong part, records, stops, hears the recording in its "
+                     "place, then accepts or records again. Returns the clip for edit_lesson. While the window is still "
+                     "open the state is 'open': call again with the id until it changes.",
+         inputSchema=dict(type="object", properties=dict(
+             project=dict(type="string"), slide=dict(type="integer"),
+             **{"from": dict(type="number", description="Seconds from the start of the slide"), "to": dict(type="number")},
+             snap=dict(type="boolean", description="Move the edges into the nearest pause within 0.4 s (default true)"),
+             id=dict(type="string", description="Continue waiting for this recording; nothing else is needed")))),
+    dict(name="recent_recordings", fn=t_recent,
+         description="The newest sound files in Downloads and on the Desktop (or in a folder), so the person never has "
+                     "to type a file name, e.g. a Voice Memo sent from the iPhone with AirDrop.",
+         inputSchema=dict(type="object", properties=dict(folder=dict(type="string")))),
     dict(name="edit_lesson", fn=t_edit,
          description="Make a corrected COPY of a lesson next to the original: 'name (معدّل).explain'. The original is "
                      "never changed. Give all edits of one request together; all are applied or none. Stroke numbers "

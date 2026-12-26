@@ -1,7 +1,7 @@
 {
   "name": "explain-converter",
   "displayName": "Explain Converter",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Convert Explain Everything (.explain) projects to MP4 from a conversation, and correct recorded lessons (voice, typed text, handwriting, pictures) in a new copy, using the Explain Converter app installed on this computer. Same engine, same quality and speed as the app.",
   "author": { "name": "Zaher Alkablawi" }
 }

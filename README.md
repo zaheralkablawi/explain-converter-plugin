@@ -20,7 +20,7 @@ Claude Code:
 Claude app (Cowork): Customize → Plugins → Add → Add marketplace → `zaheralkablawi/explain-converter-plugin`, then install **Explain Converter**.
 
 ## Use
-"حوّل الدرس 2.6.c إلى فيديو" — "فيديو لكل شريحة من هذا الملف" — "حوّل كل ملفات هذا المجلد بدقة 720" — "في الشريحة 3 عند 0:12 قلت خطأ، ضع هذا التسجيل مكانه".
+"حوّل الدرس 2.6.c إلى فيديو" — "فيديو لكل شريحة من هذا الملف" — "حوّل كل ملفات هذا المجلد بدقة 720" — "في الشريحة 3 عند 0:12 قلت خطأ، سجّل".
 
 ## Files
 ```
@@ -29,6 +29,7 @@ plugins/explain-converter/
   .claude-plugin/plugin.json
   .mcp.json                              starts the local server
   server/ec_mcp.py                       MCP server (Python standard library only)
+  server/record.js                       microphone recording on the Mac
   server/ec_edit.py                      lesson editing (Python standard library only)
   skills/explain-converter/SKILL.md      how Claude uses the tools (Arabic)
 ```

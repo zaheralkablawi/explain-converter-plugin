@@ -17,6 +17,7 @@ plugins/explain-converter/
   .claude-plugin/plugin.json             الاسم explain-converter (لا يتغير أبداً)، رفع version مع كل إصدار
   .mcp.json                              python3 ${CLAUDE_PLUGIN_ROOT}/server/ec_mcp.py
   server/ec_mcp.py                       خادم MCP (stdio، مكتبة Python القياسية فقط)
+  server/record.js                       تسجيل الميكروفون على الماك (osascript، بلا تثبيت)
   server/ec_edit.py                      تعديل الدروس (مكتبة Python القياسية فقط + FFmpeg التطبيق)
   skills/explain-converter/SKILL.md      تعليمات Claude بالعربية
 ```
@@ -38,6 +39,7 @@ plugins/explain-converter/
 - النص: يُغيَّر المختلف من الحروف فقط داخل RTF. قيم tracks النص `(طول UTF-16، 0، "")` تعني «لا تغيير» فيُحدَّث الطول.
 - الكتابة: `ink_replace` يعيد بناء خطوط الرسم وtrack ‏`Drawing` في مكان القديم نفسه (فتبقى الممحاة والظهور والترتيب)، ويسرّع الكتابة إن ضاق الوقت ولا يؤخر ما بعدها. إذا حُذفت كل خطوط العنصر يبقى خط شفاف.
 - الصورة: أصل جديد (asset) دائماً، لأن الأصل القديم قد تستعمله شرائح أخرى.
+- **التسجيل من البلجن (1.2.0، طلب زاهر: «خليها سهلة قدر الإمكان»):** `record_voice` يفتح نوافذ صغيرة (سجّل ← تم ← يسمعه في مكانه ← اعتماد/إعادة) ويرجع المقطع. كل نداء ينتظر 40 ثانية كحد أقصى ثم يُعاد بـ `id`. التسجيل بـ `AVAudioRecorder` داخل `osascript` وليس FFmpeg التطبيق، لأن التطبيق موقَّع بلا صلاحية `audio-input` والتطبيق لا يتغير. إذن الميكروفون يُطلب باسم Claude. البديل `recent_recordings` (آخر ملفات الصوت في Downloads وDesktop). التسجيلات في `claude-plugin/recordings` وتُحذف بعد 30 يوماً. **الميكروفون لم يُجرَّب على ماك حقيقي بعد.**
 - غير مؤكد: فتح النسخة في Explain Everything. صوره المخزنة (`DrawingSnapshot`، `Thumbnails`) تبقى قديمة.
 
 ## الاختبار (بلا GitHub Actions)
@@ -45,6 +47,7 @@ plugins/explain-converter/
 `EC_ENGINE_CMD='["<venv>/bin/python","<repo>/src/app/ec_app_main.py","-m","explain_converter"]' EC_ENGINE_PATH=<repo>/src/engine/engine_TEST_macos_phase3.6.3_20261217 EC_FONTS_DIR=<repo>/src/fonts EC_PLUGIN_DIR=/tmp/ecplug EC_FFMPEG=$(which ffmpeg) python3 server/ec_mcp.py` وإرسال رسائل JSON-RPC عبر stdin.
 - 20 ديسمبر 2026 (1.0.0): كل الأدوات على `D_project.explain`؛ فيديو الشريحة 2 من الخادم مطابق إطاراً بإطار (framemd5) لأمر التطبيق المباشر؛ الإلغاء وإغلاق الخادم لا يتركان عمليات ولا ملفات ناقصة.
 - 27 ديسمبر 2026 (1.1.0): `tests/test_edit.py` `EC_FFMPEG=$(which ffmpeg) python3 tests/test_edit.py <ملف درس اختبار>` (الدرس من المستودع الخاص، لا يُنسخ هنا)، ومقارنة فيديو قبل/بعد: الشرائح التي لم تُعدَّل متطابقة، وصوت القطع مطابق لصوت المحرك.
+- 1.2.0: `EC_FFMPEG=$(which ffmpeg) python3 tests/test_record.py <ملف درس اختبار>`: تسلسل النوافذ بـ osascript بديل.
 - التجربة الحقيقية على ماك زاهر بالتطبيق المثبّت.
 
 ## قواعد زاهر
