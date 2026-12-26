@@ -1,11 +1,11 @@
 ---
 name: explain-converter
-description: Convert Explain Everything projects (.explain) to MP4 videos on this computer with the installed Explain Converter app. Use when the user asks to convert, export or "حوّل/صدّر" an Explain/اكسبلين lesson or folder of lessons to video, one video per slide, parts, or a chosen resolution or name.
+description: Convert Explain Everything projects (.explain) to MP4 videos, and correct recorded lessons, on this computer with the installed Explain Converter app. Use when the user asks to convert, export or "حوّل/صدّر" an Explain/اكسبلين lesson or folder of lessons to video (one video per slide, parts, a chosen resolution or name), or to fix, edit or "عدّل/صحّح" something in a lesson - replace a wrong part of the voice with a new recording, change typed text, handwriting or a picture.
 ---
 
-# Explain Converter — التحويل من المحادثة
+# Explain Converter — التحويل والتعديل من المحادثة
 
-الأدوات من خادم `explain-converter` تشغّل محرك التطبيق المثبّت نفسه بأوامر التطبيق نفسها، فالفيديو مطابق لما يخرجه التطبيق. لا تحاول تحويل الملفات بأي طريقة أخرى (ffmpeg أو سكربتات)، ولا تعدّل ملفات `.explain` أبداً.
+الأدوات من خادم `explain-converter` تشغّل محرك التطبيق المثبّت نفسه بأوامر التطبيق نفسها، فالفيديو مطابق لما يخرجه التطبيق. لا تحاول تحويل الملفات بأي طريقة أخرى (ffmpeg أو سكربتات)، ولا تعدّل ملفات `.explain` إلا بأداة `edit_lesson` (تكتب نسخة جديدة ولا تلمس الأصل).
 
 ## الخطوات
 1. إن لم تكن الأدوات ظاهرة أو قال `converter_info` إن التطبيق غير مثبّت: أخبر المستخدم أن يثبّت Explain Converter (في /Applications على الماك)، وأن الأدوات تعمل فقط في Claude Code أو Cowork على جهازه.
@@ -23,6 +23,24 @@ description: Convert Explain Everything projects (.explain) to MP4 videos on thi
    - الشرائح الفارغة (بلا تسجيل) لا تُرسل للمحرك، كما في التطبيق.
 5. التحويل يعمل في الخلفية، واحداً بعد الآخر. تابع بـ `conversion_status` على فترات (كل 20–30 ثانية تقريباً)، ولا تكرر بدء التحويل. أخبر المستخدم أن يُبقي Claude مفتوحاً حتى ينتهي: إغلاقه يلغي التحويل الجاري.
 6. عند الانتهاء: أعطِ مسار كل فيديو ومدته وحجمه، واعرض `reveal_in_folder` إن أراد. الحالة `warning` تعني أن الفيديو صدر مع ملاحظة (خط أو صورة ناقصة في شريحة): اذكرها بسطر. `failed`: اذكر السبب ومسار السجل.
+
+## تعديل درس مسجّل
+النتيجة دائماً نسخة جديدة بجانب الأصل: «اسم الدرس (معدّل).explain». اجمع تعديلات الطلب الواحد في نداء واحد لـ `edit_lesson`.
+
+1. `lesson_contents` بلا `slide` لمعرفة بداية كل شريحة في الفيديو الكامل ونصوصها. إذا أعطى المستخدم وقتاً من الفيديو الكامل فاطرح منه بداية الشريحة: كل الأوقات في الأدوات من بداية الشريحة.
+2. `lesson_contents` مع `slide` لرؤية ما فيها: معرّفات النصوص والصور، مواضع الكلام والسكتات، وخريطة الخطوط بأرقامها. في الشريحة المزدحمة استعمل `from`/`to` لتكبير الخريطة. حدّد أنت الأرقام من الصورة ولا تطلبها من المستخدم.
+3. نفّذ، ثم انظر إلى صور الشرائح الراجعة وتأكد أن التعديل صحيح قبل أن تقول إنه تم. إن لم يكن كذلك فأعد المحاولة **من الملف الأصلي** بكل التعديلات.
+4. اعرض تحويل النسخة المعدّلة بـ `convert` (أو حوّلها إن طلب الفيديو).
+
+**الصوت** (`audio`): أنت لا تسمع التسجيل. خذ من المستخدم رقم الشريحة ووقت الخطأ تقريباً ومسار التسجيل الجديد، واختر `from`/`to` من مواضع السكتات القريبة. قبل الاستبدال شغّل له الجزء بـ `play_sound` ليتأكد أنه المقصود، وبعده شغّل موضع التعديل من النسخة الجديدة مع ثانيتين قبله وبعده. المقطع الأطول: تثبت الصورة حتى ينتهي ثم يكمل كل شيء متزامناً. الأقصر: يبقى الباقي صمتاً (`silence_left_seconds`)؛ أخبره إن زاد عن ثانيتين. بلا `clip`: كتم الجزء.
+
+**النص** (`text`): لتغيير كلمة أو رقم استعمل `find` و`replace` فيبقى التنسيق كما هو. نص أطول بكثير قد ينزل إلى سطر جديد: تأكد من الصورة.
+
+**الكتابة بخط اليد**: `ink_delete` حذف، `ink_color` لون، `ink_move` نقل، و`ink_replace` لاستبدال رقم أو حرف بنسخة من خط المستخدم نفسه من أي شريحة في الدرس نفسه (ابحث عن الرقم الصحيح في خرائط الشرائح). إن لم يكن الحرف أو الرقم مكتوباً في الدرس فقل ذلك؛ لا تعد بكتابة جديدة تشبه خطه. في العربية النقط والهمزات خطوط منفصلة: لا تنسها.
+
+**الصورة** (`picture`): الصورة الجديدة تظهر كاملة في مكان القديمة وحجمها. لتعديل جزء من الصورة الأصلية استخرجها بـ `export_pictures_to` ثم أعدها بعد تعديلها.
+
+لا تقل إن النسخة المعدّلة تفتح في Explain Everything إلا إذا أكّد المستخدم ذلك؛ المضمون هو تحويلها إلى فيديو.
 
 ## أسلوب الرد
 - بالعربية، مختصر، بلا شرح تقني.

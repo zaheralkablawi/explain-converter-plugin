@@ -10,8 +10,8 @@
     {
       "name": "explain-converter",
       "source": "./plugins/explain-converter",
-      "description": "Convert Explain Everything projects to MP4 videos with the installed Explain Converter app.",
-      "version": "1.0.0"
+      "description": "Convert Explain Everything projects to MP4 videos with the installed Explain Converter app, and correct recorded lessons in a new copy.",
+      "version": "1.1.0"
     }
   ]
 }

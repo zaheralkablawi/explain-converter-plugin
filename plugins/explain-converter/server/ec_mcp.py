@@ -26,7 +26,10 @@ import time
 import unicodedata
 import uuid
 
-SERVER_VERSION = "1.0.0"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ec_edit  # noqa: E402
+
+SERVER_VERSION = "1.1.0"
 EVENT_PREFIX = "@@EC "
 IS_WIN = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
@@ -569,6 +572,140 @@ def t_reveal(a):
     return [text(dict(shown=p))]
 
 
+# ------------------------------------------------------------------ editing lessons (ec_edit.py; never the original)
+def find_ffmpeg() -> str:
+    """The FFmpeg inside the installed app."""
+    if os.environ.get("EC_FFMPEG"):
+        return os.environ["EC_FFMPEG"]
+    app = find_app()
+    if not app["ok"]:
+        raise RuntimeError(app["error"])
+    for d in (("Contents", "Frameworks"), ("Contents", "Resources"), ("_internal",), ()):
+        for name in ("ffmpeg", "ffmpeg.exe"):
+            p = os.path.join(app["app"], *d, "bin", name)
+            if os.path.isfile(p):
+                return p
+    raise RuntimeError("FFmpeg was not found inside the Explain Converter app")
+
+
+def open_lesson(a):
+    path = os.path.expanduser(a["project"])
+    if not os.path.isfile(path):
+        raise ValueError(f"file not found: {path}")
+    ec_edit.FFMPEG = find_ffmpeg()
+    return path
+
+
+def image(data: bytes, mime="image/png") -> dict:
+    return dict(type="image", data=base64.b64encode(data).decode(), mimeType=mime)
+
+
+def slide_pictures(path, nums) -> list:
+    """Finished look of slides, drawn by the app's own engine."""
+    out, shots = [], run_inspect(path, thumbs=True, width=640)["thumbnails"]
+    for n in nums[:6]:
+        p = (shots.get(n) or {}).get("path")
+        if p and os.path.isfile(p):
+            with open(p, "rb") as fh:
+                out += [text(f"slide {n}:"), image(fh.read())]
+    return out
+
+
+def t_contents(a):
+    path = open_lesson(a)
+    les = ec_edit.Lesson(path)
+    try:
+        if a.get("slide") is None:
+            rows = [dict(number=n, starts_at=round(les.start_seconds(n), 2), seconds=round(les.frames(n) / les.fps, 2),
+                         texts=[t["text"] for t in les.texts(n)], pictures=len(les.pictures(n)),
+                         strokes=len(les.strokes(n))) for n in range(1, les.count() + 1)]
+            return [text(dict(project=path, slides=rows))]
+        n = int(a["slide"])
+        t0, t1 = float(a.get("from") or 0), float(a.get("to") or 1e9)
+        out = dict(project=path, slide=n, starts_at_in_whole_video=round(les.start_seconds(n), 2),
+                   seconds=round(les.frames(n) / les.fps, 2), texts=les.texts(n))
+        pics = les.pictures(n)
+        folder = a.get("export_pictures_to")
+        for p in pics:
+            aid = p.pop("asset")
+            if folder and les.member(aid):
+                folder = os.path.expanduser(folder)
+                os.makedirs(folder, exist_ok=True)
+                data, ext = les.picture_file(n, p["id"])
+                f = free_name(os.path.join(folder, f"slide {n} - {p['id']}.{ext}"), set())
+                with open(f, "xb") as fh:
+                    fh.write(data)
+                p["saved_as"] = f
+        out["pictures"] = pics
+        if les.voice(n):
+            pcm, ch = les.voice_pcm(n)
+            total = len(pcm) / (2 * ch * ec_edit.RATE)
+            speech, pos = [], 0.0
+            for g0, g1 in ec_edit.pauses(pcm, ch) + [(total, total)]:
+                if g0 - pos > 0.05 and g0 >= t0 and pos <= t1:
+                    speech.append([round(pos, 2), round(g0, 2)])
+                pos = g1
+            out["speech_between_pauses"] = speech
+            words = [w for w in les.spoken_words(n) if w["to"] >= t0 and w["at"] <= t1]
+            if words:
+                out["recognised_words"] = words
+        strokes = [s for s in les.strokes(n) if t0 <= s["frame"] / les.fps <= t1]
+        shown = strokes[:150]
+        out["strokes"] = [dict(n=s["number"], at=round(s["frame"] / les.fps, 2),
+                               box=[round(v) for v in ec_edit.bbox(s["pts"])],
+                               color="#%02X%02X%02X" % tuple(round(255 * v) for v in s["rgba"][:3]),
+                               **({"eraser": True} if s["eraser"] else {}),
+                               **({} if s["visible"] else {"hidden_at_end": True})) for s in shown]
+        if len(strokes) > len(shown):
+            out["more_strokes"] = f"{len(strokes) - len(shown)} more: ask again with from/to"
+        content = [text(json.dumps(out, ensure_ascii=False))]
+        if shown:
+            content += [text("handwriting map (stroke numbers, zoomed):"), image(ec_edit.ink_map(shown))]
+    finally:
+        les.close()
+    return content + slide_pictures(path, [n])
+
+
+def t_play(a):
+    path = open_lesson(a)
+    les = ec_edit.Lesson(path)
+    try:
+        pcm, ch = les.voice_pcm(int(a["slide"]))
+    finally:
+        les.close()
+    f0, f1 = float(a.get("from") or 0), float(a.get("to") or 0)
+    size = 2 * ch
+    part = pcm[int(f0 * ec_edit.RATE) * size:(int(f1 * ec_edit.RATE) * size) if f1 else None][:60 * ec_edit.RATE * size]
+    if not part:
+        raise ValueError("there is no sound in this part")
+    import wave
+    out = os.path.join(plugin_dir(), "listen.wav")
+    with wave.open(out, "wb") as w:
+        w.setnchannels(ch); w.setsampwidth(2); w.setframerate(ec_edit.RATE); w.writeframes(part)
+    if IS_MAC:
+        subprocess.Popen(["/usr/bin/afplay", out], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+    elif IS_WIN:
+        import winsound
+        winsound.PlaySound(out, winsound.SND_FILENAME | winsound.SND_ASYNC)
+    return [text(dict(playing=IS_MAC or IS_WIN, seconds=round(len(part) / size / ec_edit.RATE, 2)))]
+
+
+def t_edit(a):
+    path = open_lesson(a)
+    edits = a.get("edits") or []
+    base = os.path.splitext(path)[0]
+    out = free_name(f"{base} ({ec_edit.EDIT_TAG}).explain", set())
+    notes = ec_edit.edit(path, edits, out)
+    try:
+        nums = sorted({e["slide"] for e in edits})
+        look = slide_pictures(out, nums)
+    except Exception as e:                             # the engine must be able to read what was written
+        os.remove(out)
+        raise RuntimeError(f"the edited lesson did not pass the engine's check, nothing was kept: {e}")
+    return [text(dict(edited_lesson=out, original_untouched=path, edits=notes))] + look
+
+
 def text(obj) -> dict:
     return dict(type="text", text=obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, indent=1))
 
@@ -623,6 +760,54 @@ TOOLS = [
     dict(name="reveal_in_folder", fn=t_reveal,
          description="Show a file (a finished video) in Finder / File Explorer.",
          inputSchema=dict(type="object", required=["path"], properties=dict(path=dict(type="string")))),
+    dict(name="lesson_contents", fn=t_contents,
+         description="Look inside a lesson before editing it. Without slide: every slide's start time, texts, and how "
+                     "many pictures and pen strokes it has. With slide: typed texts and pictures with their ids, where "
+                     "speech and pauses are (seconds from the start of the slide), numbered pen strokes, a map picture "
+                     "of the strokes with their numbers, and how the slide looks. from/to (seconds) limits speech and "
+                     "strokes to that time and zooms the map in.",
+         inputSchema=dict(type="object", required=["project"], properties=dict(
+             project=dict(type="string", description="Full path of the .explain file"),
+             slide=dict(type="integer"), **{"from": dict(type="number"), "to": dict(type="number")},
+             export_pictures_to=dict(type="string", description="Also save the slide's original pictures in this folder")))),
+    dict(name="play_sound", fn=t_play,
+         description="Play a part of a slide's recorded voice aloud on this computer (up to 60 s), so the person can "
+                     "confirm which part is wrong, or hear the result in the edited lesson.",
+         inputSchema=dict(type="object", required=["project", "slide"], properties=dict(
+             project=dict(type="string"), slide=dict(type="integer"),
+             **{"from": dict(type="number", description="Seconds from the start of the slide"), "to": dict(type="number")}))),
+    dict(name="edit_lesson", fn=t_edit,
+         description="Make a corrected COPY of a lesson next to the original: 'name (معدّل).explain'. The original is "
+                     "never changed. Give all edits of one request together; all are applied or none. Stroke numbers "
+                     "and times always refer to the file given in project, before the edits. Returns pictures of the "
+                     "edited slides. Then use convert on the new file.",
+         inputSchema=dict(type="object", required=["project", "edits"], properties=dict(
+             project=dict(type="string", description="Full path of the .explain file"),
+             edits=dict(type="array", items=dict(type="object", required=["type", "slide"], properties={
+                 "type": dict(type="string", enum=["audio", "text", "picture", *ec_edit.INK],
+                              description="audio: replace the voice from..to with the recording in clip (without clip: "
+                                          "silence). Longer recording: the picture waits and everything after moves "
+                                          "later in sync; shorter: silence fills the rest. text: id + text, or find + "
+                                          "replace. picture: id + file, shown whole in the old place and size. "
+                                          "ink_delete / ink_color / ink_move: strokes. ink_replace: strokes are "
+                                          "replaced by a copy of the person's own with_strokes (same or another slide)."),
+                 "slide": dict(type="integer"),
+                 "from": dict(type="number", description="audio: seconds from the start of the slide"),
+                 "to": dict(type="number"),
+                 "clip": dict(type="string", description="audio: full path of the new recording (any format)"),
+                 "snap": dict(type="boolean", description="audio: move the cut into the nearest pause within 0.4 s (default true)"),
+                 "match_volume": dict(type="boolean", description="audio: same loudness as the slide (default true)"),
+                 "id": dict(type="string", description="text / picture: id from lesson_contents"),
+                 "text": dict(type="string", description="text: the complete new text"),
+                 "find": dict(type="string"), "replace": dict(type="string"),
+                 "file": dict(type="string", description="picture: full path of the new picture"),
+                 "strokes": dict(type="array", items=dict(type="integer"), description="ink_*: stroke numbers"),
+                 "with_strokes": dict(type="array", items=dict(type="integer"), description="ink_replace: strokes to copy"),
+                 "from_slide": dict(type="integer", description="ink_replace: slide of with_strokes (default the same)"),
+                 "scale": dict(type="number", description="ink_replace: size of the copy (default 1)"),
+                 "color": dict(type="string", description="ink_color / ink_replace: #RRGGBB"),
+                 "dx": dict(type="number", description="ink_move / ink_replace: shift right, in slide units (slide is 1920x1080)"),
+                 "dy": dict(type="number", description="shift down")}))))),
 ]
 BY_NAME = {t["name"]: t for t in TOOLS}
 
